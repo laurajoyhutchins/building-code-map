@@ -1,4 +1,4 @@
-name: Codebooks wheel transport
+name: Codebooks complete wheel transport
 on:
   push:
     branches: [transfer/codebooks-wheels-20261202]
@@ -12,12 +12,12 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13'
-      - name: Download exact missing wheel set
+      - name: Resolve exact development and optional profiling wheel set
         shell: bash
         run: |
           set -euo pipefail
           mkdir wheelhouse
-          cat > requirements.txt <<'EOF'
+          cat > constraints.txt <<'EOF'
           attrs==26.1.0
           coverage==7.13.3
           iniconfig==2.3.0
@@ -40,16 +40,43 @@ jobs:
           sortedcontainers==2.4.0
           sympy==1.14.0
           typing-extensions==4.16.0
+          hypothesis==6.154.0
+          pytest-benchmark==5.3.1
+          ruff==0.17.6
+          mypy==2.4.1
+          py-cpuinfo2==10.1.1
+          mypy-extensions==1.2.0
+          librt==0.17.0
+          ast-serialize==0.13.1
+          setuptools==82.0.1
+          uv==0.13.11
+          pip==25.1.1
           EOF
-          python -m pip download --only-binary=:all: --no-deps --index-url https://pypi.org/simple -r requirements.txt -d wheelhouse
-          test "$(find wheelhouse -maxdepth 1 -name '*.whl' | wc -l)" -eq 22
-          cp requirements.txt wheelhouse/
+          python -m pip download --only-binary=:all: --index-url https://pypi.org/simple -r constraints.txt -c constraints.txt 'memray>=1.16,<2' -d wheelhouse
+          cp constraints.txt wheelhouse/
+          python - <<'PY'
+          import hashlib, json, pathlib, urllib.request, urllib.parse
+          from pip._vendor.packaging.utils import parse_wheel_filename
+          results = []
+          for p in sorted(pathlib.Path("wheelhouse").glob("*.whl")):
+              name, version, _, _ = parse_wheel_filename(p.name)
+              url = f"https://pypi.org/pypi/{name}/{version}/json"
+              with urllib.request.urlopen(url, timeout=30) as r:
+                  release = json.load(r)
+              exact = [x for x in release["urls"] if x["filename"] == p.name]
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              assert len(exact) == 1 and exact[0]["digests"]["sha256"] == digest, p.name
+              assert not exact[0]["yanked"], p.name
+              results.append({"filename": p.name, "name": name, "version": str(version), "sha256": digest, "size": p.stat().st_size, "url": exact[0]["url"], "metadata_url": url})
+          pathlib.Path("wheelhouse/pypi-wheel-manifest.json").write_text(json.dumps(results, indent=2) + "\n")
+          print(f"Verified {len(results)} wheel hashes against PyPI metadata")
+          PY
           cd wheelhouse
           sha256sum *.whl > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: codebooks-missing-wheels-cp313-linux-x64
+          name: codebooks-complete-wheelhouse-cp313-linux-x64
           path: wheelhouse/
           compression-level: 0
           retention-days: 7
