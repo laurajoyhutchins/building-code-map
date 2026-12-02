@@ -1,0 +1,49 @@
+name: BCAT public item rights evidence
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/bcat-item-terms-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Retrieve public item metadata and record source terms
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/rights"
+          cd "$RUNNER_TEMP/rights"
+          python - <<'PY'
+          import urllib.request,urllib.error,hashlib,json,pathlib,datetime
+          urls={
+            "item":"https://www.arcgis.com/sharing/rest/content/items/90d24f28737f440bb8b45a094802bcfd?f=pjson",
+            "item_xml":"https://www.arcgis.com/sharing/rest/content/items/90d24f28737f440bb8b45a094802bcfd/info/metadata/metadata.xml",
+            "service":"https://services.arcgis.com/DN2fPfpggEPlLhP6/arcgis/rest/services/FEMA_BCAT_Government_Jurisdictions/FeatureServer?f=pjson",
+            "layer":"https://services.arcgis.com/DN2fPfpggEPlLhP6/arcgis/rest/services/FEMA_BCAT_Government_Jurisdictions/FeatureServer/0?f=pjson"
+          }
+          results={}
+          for k,url in urls.items():
+              try:
+                  with urllib.request.urlopen(url,timeout=25) as r:
+                      b=r.read(8*1024*1024+1)
+                      assert len(b)<=8*1024*1024
+                      result={"url":url,"final_url":r.url,"status":r.status,"bytes":len(b),"sha256":hashlib.sha256(b).hexdigest()}
+                      pathlib.Path(k+(".xml" if k.endswith("xml") else ".json")).write_bytes(b)
+                      if not k.endswith("xml"):
+                          v=json.loads(b)
+                          result["fields"]={x:v[x] for x in ("id","serviceItemId","owner","access","accessInformation","licenseInfo","termsOfUse","copyrightText","title","error","url","modified") if x in v}
+                      results[k]=result
+              except Exception as e: results[k]={"url":url,"error":str(e)}
+          receipt={"retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"results":results,"scope":"Metadata only; no grant of redistribution inferred from empty terms or public access."}
+          pathlib.Path("receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bcat-item-rights-evidence
+          path: ${{ runner.temp }}/rights/
+          retention-days: 7
+          if-no-files-found: error
