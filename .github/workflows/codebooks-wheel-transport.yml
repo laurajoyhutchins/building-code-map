@@ -1,4 +1,4 @@
-name: Codebooks complete wheel transport
+name: Codebooks supplemental publishing wheel transport
 on:
   push:
     branches: [transfer/codebooks-wheels-20261202]
@@ -12,47 +12,34 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13'
-      - name: Resolve exact development and optional profiling wheel set
+      - name: Resolve exact missing publishing wheel set
         shell: bash
         run: |
           set -euo pipefail
           mkdir wheelhouse
           cat > constraints.txt <<'EOF'
-          attrs==26.1.0
-          coverage==7.13.3
-          iniconfig==2.3.0
-          jsonschema==4.26.0
-          jsonschema-specifications==2025.9.1
-          lark==1.3.1
-          lxml==6.1.1
-          mpmath==1.3.0
-          numpy==2.3.5
-          packaging==25.0
-          pathspec==1.1.1
-          pluggy==1.6.0
-          pygments==2.20.0
-          pymupdf==1.26.7
-          pytest==9.0.2
-          pytest-cov==7.0.0
-          referencing==0.37.0
-          rpds-py==2026.5.1
-          scipy==1.17.0
-          sortedcontainers==2.4.0
-          sympy==1.14.0
-          typing-extensions==4.16.0
-          hypothesis==6.154.0
-          pytest-benchmark==5.3.1
-          ruff==0.17.6
-          mypy==2.4.1
-          py-cpuinfo2==10.1.1
-          mypy-extensions==1.2.0
-          librt==0.17.0
-          ast-serialize==0.13.1
-          setuptools==82.0.1
-          uv==0.13.11
-          pip==25.1.1
+          brotli==1.2.0
+          cffi==2.0.0
+          contourpy==1.3.3
+          cssselect2==0.9.0
+          cycler==0.12.1
+          fonttools==4.63.0
+          kiwisolver==1.5.0
+          matplotlib==3.10.8
+          pillow==12.3.0
+          pycparser==3.0
+          pydyf==0.12.1
+          pyparsing==3.3.2
+          pyphen==0.17.2
+          python-dateutil==2.9.0.post0
+          six==1.17.0
+          tinycss2==1.5.1
+          tinyhtml5==2.1.0
+          weasyprint==68.0
+          webencodings==0.5.1
+          zopfli==0.4.2
           EOF
-          python -m pip download --only-binary=:all: --index-url https://pypi.org/simple -r constraints.txt -c constraints.txt 'memray>=1.16,<2' -d wheelhouse
+          python -m pip download --no-deps --only-binary=:all: --index-url https://pypi.org/simple -r constraints.txt -d wheelhouse
           cp constraints.txt wheelhouse/
           python - <<'PY'
           import hashlib, json, pathlib, urllib.request, urllib.parse
@@ -76,7 +63,7 @@ jobs:
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: codebooks-complete-wheelhouse-cp313-linux-x64
+          name: codebooks-publishing-supplement-cp313-linux-x64
           path: wheelhouse/
           compression-level: 0
           retention-days: 7
