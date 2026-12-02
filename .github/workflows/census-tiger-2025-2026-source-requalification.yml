@@ -1,0 +1,86 @@
+name: Requalify public TIGER 2025 and 2026 sources
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/census-tiger-2025-2026-source-requalification.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - year: 2025
+            filename: tlgpkg_db_2025_a_us_substategeo.gpkg.zip
+            archive_sha: df908e5c5e4c9ec44ca8dc4097cd1a1957f717b3a9a6478961311667c88e6baf
+            archive_bytes: 1593975084
+            member_sha: 432411143befcd7acc5dcc1170a9ef538808aa5d92866b362ba37e0006f0f385
+            member_bytes: 3010273280
+          - year: 2026
+            filename: tlgpkg_2026_us_substategeo.gpkg.zip
+            archive_sha: 3191814f62036f8eedebcc39e78efce1fc75b856db2c77079ec17dbbffa6d4e1
+            archive_bytes: 1599930254
+            member_sha: 913fc5f8adfef3350bcf66cfe26006a96a11bd9de12897fe74f8a177faede23c
+            member_bytes: 3028742144
+    env:
+      YEAR: '${{ matrix.year }}'
+      ARCHIVE: '${{ matrix.filename }}'
+      ARCHIVE_SHA: '${{ matrix.archive_sha }}'
+      ARCHIVE_BYTES: '${{ matrix.archive_bytes }}'
+      MEMBER_SHA: '${{ matrix.member_sha }}'
+      MEMBER_BYTES: '${{ matrix.member_bytes }}'
+    steps:
+      - name: Verify official source and compute independent row fingerprints
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 600 --output "$ARCHIVE" "https://www2.census.gov/geo/tiger/TGRGPKG${YEAR:2}/$ARCHIVE"
+          echo "$ARCHIVE_SHA  $ARCHIVE" | sha256sum -c -
+          python - <<'PY'
+          import hashlib,json,os,pathlib,sqlite3,zipfile,shutil,time
+          start=time.monotonic()
+          y=int(os.environ["YEAR"]); path=pathlib.Path(os.environ["ARCHIVE"])
+          assert path.stat().st_size==int(os.environ["ARCHIVE_BYTES"])
+          with zipfile.ZipFile(path) as z:
+              members=[i for i in z.infolist() if i.filename.endswith(".gpkg") and not i.is_dir()]
+              assert len(members)==1 and members[0].file_size==int(os.environ["MEMBER_BYTES"])
+              p=pathlib.Path("source.gpkg")
+              with z.open(members[0]) as src,p.open("xb") as dst: shutil.copyfileobj(src,dst,1024*1024)
+          with p.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+          assert digest==os.environ["MEMBER_SHA"]
+          c=sqlite3.connect(p.resolve().as_uri()+"?mode=ro",uri=True)
+          assert c.execute("PRAGMA application_id").fetchone()==(0x47504B47,)
+          assert c.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+          assert c.execute("PRAGMA foreign_key_check").fetchall()==[]
+          specs=[("state","State","",56),("county","County","",3235),("county_subdivision","County Subdivision","",36498 if y==2025 else 36452),("consolidated_city","Consolidated City","",8)]
+          specs += [("incorporated_place","Incorporated Place","",19733),("cdp","Census Designated Place","",12896)] if y==2025 else [("incorporated_place","Place"," WHERE MTFCC='G4110'",19729),("cdp","Place"," WHERE MTFCC='G4210'",12913)]
+          if y==2026: assert {x[0] for x in c.execute("SELECT DISTINCT MTFCC FROM Place")}=={"G4110","G4210"}
+          result={}
+          def q(s):return '"'+s.replace('"','""')+'"'
+          for kind,t,where,n in specs:
+              geom,typ,srs=c.execute("SELECT column_name,geometry_type_name,srs_id FROM gpkg_geometry_columns WHERE table_name=?",(t,)).fetchone()
+              assert (typ,srs)==("MULTIPOLYGON",4269)
+              cols=[r[1] for r in c.execute("PRAGMA table_info("+q(t)+")") if r[1] not in ("id",geom)]
+              a=hashlib.sha256(); g=hashlib.sha256(); count=0
+              for row in c.execute("SELECT "+",".join(map(q,cols+[geom]))+" FROM "+q(t)+where+" ORDER BY GEOID"):
+                  attrs=dict(zip(cols,row[:-1])); encoded=json.dumps(attrs,sort_keys=True,allow_nan=False)
+                  a.update((json.dumps([attrs["GEOID"],encoded],ensure_ascii=True,separators=(",",":"))+"\n").encode())
+                  g.update((json.dumps([attrs["GEOID"],hashlib.sha256(row[-1]).hexdigest()],separators=(",",":"))+"\n").encode())
+                  count+=1
+              assert count==n
+              result[kind]={"count":count,"attribute_digest":a.hexdigest(),"geometry_digest":g.hexdigest()}
+          c.close()
+          receipt={"year":y,"source_url":f"https://www2.census.gov/geo/tiger/TGRGPKG{y%100:02d}/"+path.name,"archive_sha256":os.environ["ARCHIVE_SHA"],"archive_bytes":path.stat().st_size,"member_sha256":digest,"member_bytes":p.stat().st_size,"member":members[0].filename,"zip_crc":"verified","integrity_check":"ok","foreign_key_check":"ok","layers":result,"seconds":time.monotonic()-start}
+          pathlib.Path("receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tiger-${{ matrix.year }}-source-qualification
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error
