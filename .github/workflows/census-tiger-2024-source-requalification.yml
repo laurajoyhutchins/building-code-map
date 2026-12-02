@@ -1,0 +1,53 @@
+name: Requalify original public TIGER 2024 source
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/census-tiger-2024-source-requalification.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verify original archive and extracted SQLite source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tiger-2024"
+          cd "$RUNNER_TEMP/tiger-2024"
+          archive=tlgpkg_2024_a_us_substategeo.gpkg.zip
+          curl --fail --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 600 --output "$archive" "https://www2.census.gov/geo/tiger/TGRGPKG24/$archive"
+          echo 'a1d1cec212695415a843b0c73b157f30416fdd4464eac58f1c071b127079f584  tlgpkg_2024_a_us_substategeo.gpkg.zip' | sha256sum -c -
+          python - <<'PY'
+          import hashlib, json, pathlib, sqlite3, zipfile, shutil, time
+          start=time.monotonic()
+          path=pathlib.Path("tlgpkg_2024_a_us_substategeo.gpkg.zip")
+          assert path.stat().st_size==1592427731
+          with zipfile.ZipFile(path) as z:
+              members=[i for i in z.infolist() if i.filename.endswith(".gpkg") and not i.is_dir()]
+              assert len(members)==1 and members[0].file_size==3007381504
+              p=pathlib.Path("source.gpkg")
+              with z.open(members[0]) as src,p.open("xb") as dst:
+                  shutil.copyfileobj(src,dst,1024*1024)
+          with p.open("rb") as f:
+              digest=hashlib.file_digest(f,"sha256").hexdigest()
+          assert digest=="e9712150c9921d501fc6bdeb8ec9ef51c4f5db28cfcd04db008d1e908b67b895"
+          c=sqlite3.connect(p.resolve().as_uri()+"?mode=ro",uri=True)
+          assert c.execute("PRAGMA application_id").fetchone()==(0x47504B47,)
+          assert c.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
+          assert c.execute("PRAGMA foreign_key_check").fetchall()==[]
+          tables={"State":56,"County":3235,"County_Subdivision":36492,"Consolidated_City":8,"Incorporated_Place":19728,"Census_Designated_Place":12884}
+          counts={t:c.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
+          assert counts==tables
+          c.close()
+          result={"source_url":"https://www2.census.gov/geo/tiger/TGRGPKG24/"+path.name,"archive_sha256":"a1d1cec212695415a843b0c73b157f30416fdd4464eac58f1c071b127079f584","archive_bytes":path.stat().st_size,"member":members[0].filename,"member_sha256":digest,"member_bytes":p.stat().st_size,"member_crc":"verified by complete extraction","integrity_check":"ok","foreign_key_check":"ok","layer_counts":counts,"seconds":time.monotonic()-start,"scope":"Original public 2024 source only. No private data, derived database, or authority claim."}
+          pathlib.Path("receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tiger-2024-original-source-qualification
+          path: ${{ runner.temp }}/tiger-2024/receipt.json
+          retention-days: 7
+          if-no-files-found: error
