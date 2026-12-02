@@ -1,0 +1,165 @@
+name: Census TIGER GeoPackage transfer
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/census-tiger-transfer.yml']
+permissions:
+  contents: read
+concurrency:
+  group: census-tiger-transfer
+  cancel-in-progress: false
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - year: 2026
+            filename: tlgpkg_2026_us_substategeo.gpkg.zip
+          - year: 2025
+            filename: tlgpkg_db_2025_a_us_substategeo.gpkg.zip
+          - year: 2024
+            filename: tlgpkg_2024_a_us_substategeo.gpkg.zip
+    env:
+      YEAR: '${{ matrix.year }}'
+      FILENAME: '${{ matrix.filename }}'
+    steps:
+      - name: Download and validate official Census archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir transfer
+          cd transfer
+          url="https://www2.census.gov/geo/tiger/TGRGPKG${YEAR:2}/$FILENAME"
+          curl --fail --show-error --location --proto '=https' --proto-redir '=https' --retry 4 --retry-delay 5 --connect-timeout 30 --max-time 1800 --output "$FILENAME" "$url"
+          unzip -tq "$FILENAME"
+          split --bytes=256M --numeric-suffixes=0 --suffix-length=2 "$FILENAME" part-
+          test "$(find . -maxdepth 1 -name 'part-*' | wc -l)" -le 12
+          sha256sum "$FILENAME" > archive.sha256
+          sha256sum part-* > parts.sha256
+          cat part-* | sha256sum | cut -d ' ' -f1 > reconstructed.sha
+          test "$(cut -d ' ' -f1 archive.sha256)" = "$(cat reconstructed.sha)"
+          printf 'source_url=%s\narchive=%s\nbytes=%s\nparts=%s\n' "$url" "$FILENAME" "$(stat -c %s "$FILENAME")" "$(wc -l < parts.sha256)" > source.txt
+          cat source.txt archive.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload source receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-manifest
+          path: |
+            transfer/source.txt
+            transfer/archive.sha256
+            transfer/parts.sha256
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 00
+        if: ${{ hashFiles('transfer/part-00') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-00
+          path: transfer/part-00
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 01
+        if: ${{ hashFiles('transfer/part-01') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-01
+          path: transfer/part-01
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 02
+        if: ${{ hashFiles('transfer/part-02') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-02
+          path: transfer/part-02
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 03
+        if: ${{ hashFiles('transfer/part-03') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-03
+          path: transfer/part-03
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 04
+        if: ${{ hashFiles('transfer/part-04') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-04
+          path: transfer/part-04
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 05
+        if: ${{ hashFiles('transfer/part-05') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-05
+          path: transfer/part-05
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 06
+        if: ${{ hashFiles('transfer/part-06') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-06
+          path: transfer/part-06
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 07
+        if: ${{ hashFiles('transfer/part-07') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-07
+          path: transfer/part-07
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 08
+        if: ${{ hashFiles('transfer/part-08') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-08
+          path: transfer/part-08
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 09
+        if: ${{ hashFiles('transfer/part-09') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-09
+          path: transfer/part-09
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 10
+        if: ${{ hashFiles('transfer/part-10') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-10
+          path: transfer/part-10
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload part 11
+        if: ${{ hashFiles('transfer/part-11') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiger-${{ matrix.year }}-part-11
+          path: transfer/part-11
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
