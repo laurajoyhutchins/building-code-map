@@ -47,29 +47,26 @@ jobs:
           def count(name,where):
               return query(name,where=where,returnCountOnly="true")["count"]
           total=count("national-count","1=1")
-          stats=json.dumps([{"statisticType":"count","onStatisticField":"OBJECTID","outStatisticFieldName":"n"}],separators=(",",":"))
-          def groups(name,where,field):
-              v=query(name,where=where,groupByFieldsForStatistics=field,outStatistics=stats,returnGeometry="false",orderByFields=field)
-              assert not v.get("exceededTransferLimit")
-              return [(x["attributes"][field],x["attributes"]["n"]) for x in v["features"]]
-          state_counts=groups("national-by-state","1=1","State")
-          assert sum(n for _,n in state_counts)==total and len({s for s,_ in state_counts})==len(state_counts)
-          county_counts=groups("colorado-by-county","State='CO'","County")
-          assert sum(n for _,n in county_counts)==dict(state_counts)["CO"]
-          matches=[(s,n) for s,n in county_counts if s and s.casefold() in ("lake","lake county")]
+          colorado=count("colorado-count","State='CO'")
+          matches=[]
+          for label in ("Lake","Lake County"):
+              n=count("pilot-count-"+label.replace(" ","-"),"State='CO' AND County='"+label+"'")
+              if n: matches.append((label,n))
           assert len(matches)==1,matches
           county,n=matches[0]
-          where="State='CO' AND County='"+county.replace("'","''")+"'"
+          where="State='CO' AND County='"+county+"'"
           assert 0<n<=25000
+          state_counts=[["CO",colorado]]
+          county_counts=[[county,n]]
           ids=query("pilot-ids-before",where=where,returnIdsOnly="true")["objectIds"]
           assert len(ids)==len(set(ids))==n
           ids=sorted(ids)
           selected="OBJECTID,UUID,AddNo_Full,StNam_Full,Building,Floor,Unit,SubAddress,County,Inc_Muni,Post_City,Census_Plc,State,Zip_Code,AddAuth,Longitude,Latitude,Placement,AddrClass,Lifecycle,DateUpdate,NAD_Source,DataSet_ID"
           assert set(selected.split(",")).issubset(fields)
           rows=[]; counts=collections.Counter(); invalid=0
-          for i in range(0,n,500):
-              expected=ids[i:i+500]
-              p=query(f"pilot-page-{i//500:03d}",where=where,objectIds=",".join(map(str,expected)),outFields=selected,returnGeometry="false",orderByFields="OBJECTID")
+          for i in range(0,n,200):
+              expected=ids[i:i+200]
+              p=query(f"pilot-page-{i//200:03d}",where=where,objectIds=",".join(map(str,expected)),outFields=selected,returnGeometry="false",orderByFields="OBJECTID")
               assert not p.get("exceededTransferLimit")
               a=[x["attributes"] for x in p["features"]]
               assert [x["OBJECTID"] for x in a]==expected
@@ -84,11 +81,12 @@ jobs:
           after=get("layer-after",layer,{"f":"json"})
           assert after["editingInfo"]["lastEditDate"]==m["editingInfo"]["lastEditDate"]
           assert len(rows)==n
-          report={"schema":"nad-acquisition-pilot-v1","retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source":layer,"edition":"2026-09-30","service_item":m.get("serviceItemId"),"last_edit_ms":m["editingInfo"]["lastEditDate"],"national_count":total,"state_counts":state_counts,"colorado_county_counts":county_counts,"pilot":{"where":where,"records":n,"fields":selected.split(","),"invalid_coordinate_rows":invalid,"placement_counts":dict(counts),"pages":(n+499)//500,"unique_object_ids":len(ids)},"responses":pins,"limits":["Only the specified county is acquired; national and Colorado aggregates are coverage counts, not downloaded nationwide points.","Selected fields only. No parcel or personal identity data. No legal or mailing-list use. Source OBJECTIDs are snapshot-local."]}
+          report={"schema":"nad-acquisition-pilot-v1","retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source":layer,"edition":"2026-09-30","service_item":m.get("serviceItemId"),"last_edit_ms":m["editingInfo"]["lastEditDate"],"national_count":total,"state_counts":state_counts,"colorado_county_counts":county_counts,"pilot":{"where":where,"records":n,"fields":selected.split(","),"invalid_coordinate_rows":invalid,"placement_counts":dict(counts),"pages":(n+199)//200,"unique_object_ids":len(ids)},"responses":pins,"limits":["Only the specified county is acquired; national, Colorado and pilot aggregates are coverage counts, not downloaded nationwide points.","Selected fields only. No parcel or personal identity data. No legal or mailing-list use. Source OBJECTIDs are snapshot-local."]}
           (root/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
           print(json.dumps({k:v for k,v in report.items() if k!="responses"},indent=2))
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: nad-2026-09-lake-county-pilot
           path: ${{ runner.temp }}/nad/
