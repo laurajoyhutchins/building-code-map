@@ -25,7 +25,8 @@ jobs:
               url=base+("?" + urllib.parse.urlencode(params) if params else "")
               for n in range(3):
                   try:
-                      with urllib.request.urlopen(url,timeout=60) as r:
+                      request=urllib.request.Request(base,data=urllib.parse.urlencode(params).encode()) if params and "objectIds" in params else url
+                      with urllib.request.urlopen(request,timeout=60) as r:
                           raw=r.read(64*1024*1024+1)
                           assert len(raw)<=64*1024*1024
                       break
