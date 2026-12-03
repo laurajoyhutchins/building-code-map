@@ -1,4 +1,4 @@
-name: Acquire official NAD coverage and Lake County address points
+name: Acquire official NAD bounded geographic pilot
 on:
   push:
     branches: [transfer/census-tiger-2024-2026]
@@ -47,18 +47,16 @@ jobs:
           def count(name,where):
               return query(name,where=where,returnCountOnly="true")["count"]
           total=count("national-count","1=1")
-          colorado=count("colorado-count","State='CO'")
-          matches=[]
-          for label in ("Lake","Lake County"):
-              n=count("pilot-count-"+label.replace(" ","-"),"State='CO' AND County='"+label+"'")
-              if n: matches.append((label,n))
-          assert len(matches)==1,matches
-          county,n=matches[0]
-          where="State='CO' AND County='"+county+"'"
-          assert 0<n<=25000
-          state_counts=[["CO",colorado]]
-          county_counts=[[county,n]]
-          ids=query("pilot-ids-before",where=where,returnIdsOnly="true")["objectIds"]
+          # NAD83 bounds from exact 2026 TIGER Lake County GEOID 08065,
+          # rounded outward by >100 m for WGS84 spatial discovery.
+          bbox="-106.589,39.053,-106.132,39.384"
+          spatial=dict(where="1=1",geometry=bbox,geometryType="esriGeometryEnvelope",inSR="4326",spatialRel="esriSpatialRelIntersects")
+          n=query("pilot-count-envelope",**spatial,returnCountOnly="true")["count"]
+          assert 0<n<=30000,n
+          where="1=1"
+          state_counts=[]
+          county_counts=[]
+          ids=query("pilot-ids-before",**spatial,returnIdsOnly="true")["objectIds"]
           assert len(ids)==len(set(ids))==n
           ids=sorted(ids)
           selected="OBJECTID,UUID,AddNo_Full,StNam_Full,Building,Floor,Unit,SubAddress,County,Inc_Muni,Post_City,Census_Plc,State,Zip_Code,AddAuth,Longitude,Latitude,Placement,AddrClass,Lifecycle,DateUpdate,NAD_Source,DataSet_ID"
@@ -71,17 +69,17 @@ jobs:
               a=[x["attributes"] for x in p["features"]]
               assert [x["OBJECTID"] for x in a]==expected
               for r in a:
-                  assert set(r)==set(selected.split(",")) and r["State"]=="CO" and r["County"]==county
+                  assert set(r)==set(selected.split(","))
                   x,y=r["Longitude"],r["Latitude"]
                   invalid+=not(isinstance(x,(int,float)) and isinstance(y,(int,float)) and math.isfinite(x) and math.isfinite(y) and -180<=x<=180 and -90<=y<=90)
                   counts[str(r["Placement"])]+=1
               rows.extend(a)
-          endids=query("pilot-ids-after",where=where,returnIdsOnly="true")["objectIds"]
+          endids=query("pilot-ids-after",**spatial,returnIdsOnly="true")["objectIds"]
           assert sorted(endids)==ids
           after=get("layer-after",layer,{"f":"json"})
           assert after["editingInfo"]["lastEditDate"]==m["editingInfo"]["lastEditDate"]
           assert len(rows)==n
-          report={"schema":"nad-acquisition-pilot-v1","retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source":layer,"edition":"2026-09-30","service_item":m.get("serviceItemId"),"last_edit_ms":m["editingInfo"]["lastEditDate"],"national_count":total,"state_counts":state_counts,"colorado_county_counts":county_counts,"pilot":{"where":where,"records":n,"fields":selected.split(","),"invalid_coordinate_rows":invalid,"placement_counts":dict(counts),"pages":(n+199)//200,"unique_object_ids":len(ids)},"responses":pins,"limits":["Only the specified county is acquired; national, Colorado and pilot aggregates are coverage counts, not downloaded nationwide points.","Selected fields only. No parcel or personal identity data. No legal or mailing-list use. Source OBJECTIDs are snapshot-local."]}
+          report={"schema":"nad-acquisition-pilot-v1","retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source":layer,"edition":"2026-09-30","service_item":m.get("serviceItemId"),"last_edit_ms":m["editingInfo"]["lastEditDate"],"national_count":total,"state_counts":state_counts,"colorado_county_counts":county_counts,"pilot":{"where":where,"envelope_wgs84":bbox,"county_labels":dict(collections.Counter(str(x["County"]) for x in rows)),"records":n,"fields":selected.split(","),"invalid_coordinate_rows":invalid,"placement_counts":dict(counts),"pages":(n+199)//200,"unique_object_ids":len(ids)},"responses":pins,"limits":["Only a buffered Lake County bounding envelope is acquired, not a complete county membership assertion. National aggregate is a coverage count, not downloaded nationwide points.","Selected fields only. No parcel or personal identity data. No legal or mailing-list use. Source OBJECTIDs are snapshot-local."]}
           (root/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
           print(json.dumps({k:v for k,v in report.items() if k!="responses"},indent=2))
           PY
