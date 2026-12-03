@@ -1,0 +1,64 @@
+name: NAD R24 exact ZIP layout probe
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/nad-r24-zip-layout.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Inspect central directory via exact range reads
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/layout"
+          cd "$RUNNER_TEMP/layout"
+          python - <<'PY'
+          import io, json, hashlib, urllib.request, zipfile, pathlib
+          URL="https://data.transportation.gov/api/views/fc2s-wawr/files/596a301b-d548-4589-8c63-6b6a8dc34f30?download=true"
+          SIZE=8477543836
+          ETAG='W/"596a301b-d548-4589-8c63-6b6a8dc34f30--gzip"'
+          class Remote(io.RawIOBase):
+              def __init__(self): self.pos=0;self.pins=[]
+              def seekable(self): return True
+              def readable(self): return True
+              def tell(self): return self.pos
+              def seek(self,offset,whence=0):
+                  p=offset if whence==0 else (self.pos if whence==1 else SIZE)+offset
+                  if p<0: raise ValueError("negative seek")
+                  self.pos=p;return p
+              def read(self,n=-1):
+                  n=min(n if n>=0 else SIZE-self.pos,SIZE-self.pos)
+                  if n<=0:return b""
+                  if n>4*1024**2:raise ValueError("bounded read exceeded")
+                  lo=self.pos; hi=lo+n-1
+                  req=urllib.request.Request(URL,headers={"Range":f"bytes={lo}-{hi}","Accept-Encoding":"identity"})
+                  with urllib.request.urlopen(req,timeout=60) as r:
+                      assert r.status==206 and r.headers.get("Content-Range")==f"bytes {lo}-{hi}/{SIZE}"
+                      assert r.headers.get("ETag")==ETAG
+                      b=r.read(n+1)
+                  assert len(b)==n
+                  self.pos+=n;self.pins.append({"start":lo,"end":hi,"sha256":hashlib.sha256(b).hexdigest()});return b
+          remote=Remote()
+          with zipfile.ZipFile(remote) as z:
+              entries=[{"name":i.filename,"bytes":i.file_size,"compressed_bytes":i.compress_size,"crc32":f"{i.CRC:08x}","offset":i.header_offset,"method":i.compress_type,"directory":i.is_dir()} for i in z.infolist()]
+              # Retain schema only: do not publish individual addresses in logs.
+              candidates=[i for i in z.infolist() if not i.is_dir() and i.file_size>1000000 and i.filename.lower().endswith((".txt",".csv"))]
+              headers=[]
+              for i in candidates:
+                  with z.open(i) as f:
+                      h=f.readline(65536)
+                  headers.append({"member":i.filename,"header":h.decode("utf-8-sig",errors="strict").rstrip("\r\n")})
+          result={"size":SIZE,"etag":ETAG,"entries":entries,"headers":headers,"range_pins":remote.pins}
+          pathlib.Path("receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nad-r24-zip-layout
+          path: ${{ runner.temp }}/layout/receipt.json
+          retention-days: 7
+          if-no-files-found: error
