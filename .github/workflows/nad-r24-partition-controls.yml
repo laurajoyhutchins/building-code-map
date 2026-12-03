@@ -1,0 +1,66 @@
+name: NAD R24 streaming parser qualification
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/nad-r24-partition-controls.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4f4e0cda52226152e48ee6d95fc65d7fe59953b3
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --only-binary=:all: numpy==2.3.5 pyarrow==26.0.1
+      - name: Verify every parsed field of publisher sample and negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/control"
+          PYTHONPATH="$GITHUB_WORKSPACE/scripts/verification" python - <<'PY'
+          import ast,csv,hashlib,io,json,os,pathlib,urllib.request,zipfile,collections
+          import pyarrow.parquet as pq
+          from nad_r24_bulk import HEADER,partition
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"control"
+          url="https://data.transportation.gov/api/views/fc2s-wawr/files/148cdaa9-9cd1-4eb9-b862-38faa4f62217?download=true"
+          with urllib.request.urlopen(url,timeout=60) as r: raw=r.read()
+          assert hashlib.sha256(raw).hexdigest()=="1f0dffe909eb011a2592d10faf8168c2448e0a1eae6150703a459ebade0e0912"
+          lines=raw.decode("utf-8-sig").splitlines()
+          header=next(csv.reader([ast.literal_eval(lines[11]).lstrip("\ufeff").rstrip("\n")]))
+          assert header==HEADER
+          rows=[next(csv.reader([ast.literal_eval(lines[i]).rstrip("\n")])) for i in list(range(12,31))+list(range(37,57))]
+          assert len(rows)==39 and all(len(r)==60 for r in rows)
+          # Remap the 39 sample IDs to a dense test domain; leave all other fields untouched.
+          for i,row in enumerate(rows):row[0]=str(i+1)
+          def fixture(name,rr,header=header):
+              s=io.StringIO(newline=""); w=csv.writer(s,lineterminator="\n")
+              w.writerow(header);w.writerows(rr)
+              dest=p/(name+".zip")
+              with zipfile.ZipFile(dest,"w",compression=zipfile.ZIP_DEFLATED) as z:z.writestr("NAD_r24.txt","\ufeff"+s.getvalue())
+              return dest
+          result=partition(fixture("sample",rows),p/"sample",39)
+          actual=[]
+          for item in result["partitions"]:
+              for r in pq.read_table(p/"sample"/item["file"]).to_pylist():actual.append([r[k] for k in HEADER])
+          assert sorted(actual,key=lambda r:int(r[0]))==rows
+          controls={}
+          for name,rr,n,hdr in [("duplicate_oid",rows[:-1]+[rows[0]],39,header),("missing_oid",rows[:-1],39,header),("bad_header",rows,39,["broken"]+header[1:]),("wrong_width",rows[:-1]+[rows[-1][:-1]],39,header),("out_of_range",rows[:-1]+[["40"]+rows[-1][1:]],39,header)]:
+              try:partition(fixture(name,rr,hdr),p/name,n)
+              except Exception as e:controls[name]=type(e).__name__
+              else:raise AssertionError("accepted "+name)
+          receipt={"publisher_sample_sha256":hashlib.sha256(raw).hexdigest(),"all_fields_equal":True,"sample_rows":39,"fields":60,"verified_cells":39*60,"source_ids_remapped_for_fixture":True,"state_counts":dict(collections.Counter(r[33] for r in rows)),"negative_controls":controls,"runtime":{"pyarrow":result["pyarrow"],"numpy":result["numpy"]}}
+          (p/"receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nad-r24-partition-controls
+          path: ${{ runner.temp }}/control/receipt.json
+          retention-days: 7
+          if-no-files-found: error
