@@ -1,0 +1,96 @@
+name: Acquire official NAD coverage and Lake County address points
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/nad-address-source-pilot.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Capture and verify official source responses
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/nad"
+          cd "$RUNNER_TEMP/nad"
+          python - <<'PY'
+          import urllib.request,urllib.parse,hashlib,json,pathlib,time,datetime,collections,math
+          root=pathlib.Path.cwd()
+          layer="https://services.arcgis.com/xOi1kZaI0eWDREZv/arcgis/rest/services/Address_Points_from_National_Address_Database_view/FeatureServer/0"
+          pins=[]
+          def get(name,base,params=None):
+              url=base+("?" + urllib.parse.urlencode(params) if params else "")
+              for n in range(3):
+                  try:
+                      with urllib.request.urlopen(url,timeout=60) as r:
+                          raw=r.read(64*1024*1024+1)
+                          assert len(raw)<=64*1024*1024
+                      break
+                  except Exception:
+                      if n==2: raise
+                      time.sleep(2**n)
+              obj=json.loads(raw)
+              assert "error" not in obj,(name,obj.get("error"))
+              (root/(name+".json")).write_bytes(raw)
+              pins.append({"file":name+".json","url":url,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
+              return obj
+          def query(name,**params):
+              return get(name,layer+"/query",dict(f="json",**params))
+          m=get("layer-before",layer,{"f":"json"})
+          assert "September 30, 2026" in m["description"],m["description"][:300]
+          assert m["objectIdField"]=="OBJECTID"
+          fields={x["name"] for x in m["fields"]}
+          assert {"OBJECTID","State","County","Longitude","Latitude","AddNo_Full","StNam_Full","Post_City","Placement","NAD_Source","UUID"}.issubset(fields)
+          def count(name,where):
+              return query(name,where=where,returnCountOnly="true")["count"]
+          total=count("national-count","1=1")
+          stats=json.dumps([{"statisticType":"count","onStatisticField":"OBJECTID","outStatisticFieldName":"n"}],separators=(",",":"))
+          def groups(name,where,field):
+              v=query(name,where=where,groupByFieldsForStatistics=field,outStatistics=stats,returnGeometry="false",orderByFields=field)
+              assert not v.get("exceededTransferLimit")
+              return [(x["attributes"][field],x["attributes"]["n"]) for x in v["features"]]
+          state_counts=groups("national-by-state","1=1","State")
+          assert sum(n for _,n in state_counts)==total and len({s for s,_ in state_counts})==len(state_counts)
+          county_counts=groups("colorado-by-county","State='CO'","County")
+          assert sum(n for _,n in county_counts)==dict(state_counts)["CO"]
+          matches=[(s,n) for s,n in county_counts if s and s.casefold() in ("lake","lake county")]
+          assert len(matches)==1,matches
+          county,n=matches[0]
+          where="State='CO' AND County='"+county.replace("'","''")+"'"
+          assert 0<n<=25000
+          ids=query("pilot-ids-before",where=where,returnIdsOnly="true")["objectIds"]
+          assert len(ids)==len(set(ids))==n
+          ids=sorted(ids)
+          selected="OBJECTID,UUID,AddNo_Full,StNam_Full,Building,Floor,Unit,SubAddress,County,Inc_Muni,Post_City,Census_Plc,State,Zip_Code,AddAuth,Longitude,Latitude,Placement,AddrClass,Lifecycle,DateUpdate,NAD_Source,DataSet_ID"
+          assert set(selected.split(",")).issubset(fields)
+          rows=[]; counts=collections.Counter(); invalid=0
+          for i in range(0,n,500):
+              expected=ids[i:i+500]
+              p=query(f"pilot-page-{i//500:03d}",where=where,objectIds=",".join(map(str,expected)),outFields=selected,returnGeometry="false",orderByFields="OBJECTID")
+              assert not p.get("exceededTransferLimit")
+              a=[x["attributes"] for x in p["features"]]
+              assert [x["OBJECTID"] for x in a]==expected
+              for r in a:
+                  assert set(r)==set(selected.split(",")) and r["State"]=="CO" and r["County"]==county
+                  x,y=r["Longitude"],r["Latitude"]
+                  invalid+=not(isinstance(x,(int,float)) and isinstance(y,(int,float)) and math.isfinite(x) and math.isfinite(y) and -180<=x<=180 and -90<=y<=90)
+                  counts[str(r["Placement"])]+=1
+              rows.extend(a)
+          endids=query("pilot-ids-after",where=where,returnIdsOnly="true")["objectIds"]
+          assert sorted(endids)==ids
+          after=get("layer-after",layer,{"f":"json"})
+          assert after["editingInfo"]["lastEditDate"]==m["editingInfo"]["lastEditDate"]
+          assert len(rows)==n
+          report={"schema":"nad-acquisition-pilot-v1","retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"source":layer,"edition":"2026-09-30","service_item":m.get("serviceItemId"),"last_edit_ms":m["editingInfo"]["lastEditDate"],"national_count":total,"state_counts":state_counts,"colorado_county_counts":county_counts,"pilot":{"where":where,"records":n,"fields":selected.split(","),"invalid_coordinate_rows":invalid,"placement_counts":dict(counts),"pages":(n+499)//500,"unique_object_ids":len(ids)},"responses":pins,"limits":["Only the specified county is acquired; national and Colorado aggregates are coverage counts, not downloaded nationwide points.","Selected fields only. No parcel or personal identity data. No legal or mailing-list use. Source OBJECTIDs are snapshot-local."]}
+          (root/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps({k:v for k,v in report.items() if k!="responses"},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nad-2026-09-lake-county-pilot
+          path: ${{ runner.temp }}/nad/
+          retention-days: 7
+          if-no-files-found: error
