@@ -1,0 +1,41 @@
+name: NAD release 24 bulk download inventory
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/nad-bulk-release-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Capture official metadata and bulk object size without downloading full archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/nad-bulk"
+          cd "$RUNNER_TEMP/nad-bulk"
+          python - <<'PY'
+          import urllib.request,urllib.error,hashlib,json,pathlib,datetime,urllib.parse
+          sources={"catalog_text":"https://data.transportation.gov/api/views/fc2s-wawr.json","catalog_fgdb":"https://data.transportation.gov/api/views/yw36-suxr.json","text_download":"https://data.transportation.gov/download/fc2s-wawr/application/x-zip-compressed","fgdb_download":"https://data.transportation.gov/download/yw36-suxr/application/x-zip-compressed","disclaimer":"https://www.transportation.gov/mission/open/gis/national-address-database/national-address-database-nad-disclaimer"}
+          report={}
+          for k,url in sources.items():
+              try:
+                  method="HEAD" if k.endswith("download") else "GET"
+                  with urllib.request.urlopen(urllib.request.Request(url,method=method),timeout=30) as r:
+                      rec={"url":url,"status":r.status,"final_origin":urllib.parse.urlsplit(r.url).netloc,"headers":{x:r.headers.get(x) for x in ("Content-Length","Content-Type","ETag","Last-Modified","Accept-Ranges","Content-Disposition")}}
+                      if method=="GET":
+                          b=r.read(16*1024*1024+1);assert len(b)<=16*1024*1024
+                          p=pathlib.Path(k+(".json" if k.startswith("catalog") else ".html"));p.write_bytes(b);rec.update(file=p.name,bytes=len(b),sha256=hashlib.sha256(b).hexdigest())
+                      report[k]=rec
+              except Exception as e: report[k]={"url":url,"error":str(e)}
+          pathlib.Path("receipt.json").write_text(json.dumps({"retrieved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"sources":report,"scope":"Metadata and HEAD only, not bulk payload acquisition."},indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nad-r24-bulk-inventory
+          path: ${{ runner.temp }}/nad-bulk/
+          retention-days: 7
+          if-no-files-found: error
