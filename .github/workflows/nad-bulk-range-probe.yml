@@ -1,0 +1,50 @@
+name: NAD R24 official download range and format probe
+on:
+  push:
+    branches: [transfer/census-tiger-2024-2026]
+    paths: ['.github/workflows/nad-bulk-range-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe official public GET endpoints without full download
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe"
+          python - <<'PY'
+          import urllib.request as u, urllib.error, urllib.parse, json, pathlib, hashlib, concurrent.futures
+          base="https://data.transportation.gov"
+          paths={
+            "download":"/download/fc2s-wawr/application/x-zip-compressed",
+            "blob":"/api/views/fc2s-wawr/files/596a301b-d548-4589-8c63-6b6a8dc34f30?download=true",
+            "blob_download":"/api/views/fc2s-wawr/files/596a301b-d548-4589-8c63-6b6a8dc34f30",
+            "sample":"/api/views/fc2s-wawr/files/148cdaa9-9cd1-4eb9-b862-38faa4f62217?download=true",
+            "note":"/api/views/fc2s-wawr/files/5423d557-8409-43e2-a1af-5ce528dcae5a?download=true"
+          }
+          def probe(item):
+              name,path=item; url=base+path
+              try:
+                  headers={"User-Agent":"Codebooks source verification (public regulatory research)"}
+                  if name not in ("sample","note"): headers["Range"]="bytes=0-65535"
+                  with u.urlopen(u.Request(url,headers=headers),timeout=45) as r:
+                      b=r.read(65536)
+                      result={"url":url,"status":r.status,"origin":urllib.parse.urlsplit(r.url).netloc,"headers":{k:r.headers.get(k) for k in ("Content-Length","Content-Range","Content-Type","Accept-Ranges","ETag")},"prefix_sha256":hashlib.sha256(b).hexdigest(),"prefix_hex":b[:8].hex(),"bytes_read":len(b)}
+                      if name in ("sample","note") and r.headers.get_content_type() not in ("text/html","application/json"):
+                          pathlib.Path(name+".txt").write_bytes(b)
+                      return name,result
+              except Exception as e: return name,{"url":url,"error":str(e)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool: result=dict(pool.map(probe,paths.items()))
+          pathlib.Path("receipt.json").write_text(json.dumps(result,indent=2)+"\n")
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nad-r24-range-probe
+          path: ${{ runner.temp }}/probe/
+          retention-days: 7
+          if-no-files-found: error
