@@ -1,0 +1,59 @@
+name: Published directory acquisition
+on:
+  push:
+    branches: [research/municode-directory-20261204]
+    paths: ['.github/workflows/published-directory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Retrieve published snapshots
+        run: |
+          mkdir -p inventory
+          curl -fLsS --max-time 45 https://cityrulelookup.com/data/who-publishes-local-law.csv -o inventory/cityrulelookup.csv || true
+          curl -fLsS --max-time 45 https://openlegalcodes.org/api/v1/jurisdictions -o inventory/openlegalcodes-api.json || true
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/TIDYAPP/open-legal-codes.git upstream
+          git -C upstream rev-parse HEAD > inventory/openlegalcodes-commit.txt
+          git -C upstream ls-tree -r --name-only HEAD > inventory/openlegalcodes-tree.txt
+          grep -Ei '(^data/|jurisdiction|seed|registry)' inventory/openlegalcodes-tree.txt | head -100 || true
+          python3 - <<'PY'
+          import pathlib,subprocess,json,csv,hashlib
+          p=pathlib.Path("inventory")
+          tree=(p/"openlegalcodes-tree.txt").read_text().splitlines()
+          for name in tree:
+              if not name.endswith((".json",".csv",".tsv",".db",".sqlite",".sqlite3")): continue
+              if not (name.startswith("data/") or "jurisdiction" in name.lower() or "registry" in name.lower()): continue
+              size=int(subprocess.check_output(["git","-C","upstream","cat-file","-s","HEAD:"+name]))
+              if size>100_000_000: continue
+              data=subprocess.check_output(["git","-C","upstream","show","HEAD:"+name])
+              target=p/"upstream"/name
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(data)
+              print(name,size,repr(data[:180]))
+          if (p/"cityrulelookup.csv").exists():
+              with (p/"cityrulelookup.csv").open(encoding="utf-8-sig") as f:
+                  reader=csv.DictReader(f)
+                  rows=list(reader)
+                  print("CityRuleLookup fields:",reader.fieldnames,"count",len(rows),"sample",rows[:1])
+                  key=next((k for k in reader.fieldnames if k.strip().lower()=="publisher"),None)
+                  if key:
+                      subset=[r for r in rows if r[key].strip().lower()=="municode"]
+                      with (p/"cityrulelookup-municode.csv").open("w",newline="") as out:
+                          w=csv.DictWriter(out,fieldnames=reader.fieldnames);w.writeheader();w.writerows(subset)
+                      print("Municode primary rows",len(subset))
+          if (p/"openlegalcodes-api.json").exists():
+              print("API response sample:",(p/"openlegalcodes-api.json").read_text()[:1000])
+          manifest={str(x.relative_to(p)):{"bytes":x.stat().st_size,"sha256":hashlib.sha256(x.read_bytes()).hexdigest()} for x in p.rglob("*") if x.is_file()}
+          (p/"manifest.json").write_text(json.dumps(manifest,indent=2))
+          print(json.dumps(manifest,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-directory-sources
+          path: inventory/
+          retention-days: 30
