@@ -1,0 +1,52 @@
+name: Extract Municode registry
+on:
+  push:
+    branches: [research/municode-directory-20261204]
+    paths: ['.github/workflows/extract-municode-registry.yml']
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Extract source-backed inventory
+        run: |
+          mkdir -p inventory
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/TIDYAPP/open-legal-codes.git upstream
+          git -C upstream sparse-checkout set data
+          git -C upstream rev-parse HEAD > inventory/upstream-commit.txt
+          cp upstream/data/registry.json inventory/registry-original.json
+          python3 - <<'PY'
+          import json,csv,pathlib,collections,hashlib,datetime,urllib.parse,os
+          p=pathlib.Path("inventory")
+          allrows=json.loads((p/"registry-original.json").read_text())
+          print("Registry rows",len(allrows),"sample",allrows[0])
+          def pub(r):
+              v=r.get("publisher")
+              return str(v.get("name",v.get("id",v.get("type",""))) if isinstance(v,dict) else v).lower()
+          def source(r):
+              v=r.get("publisher")
+              return r.get("sourceUrl") or (v.get("url") if isinstance(v,dict) else "") or ""
+          print("Publishers",collections.Counter(pub(r) for r in allrows))
+          rows=[r for r in allrows if pub(r)=="municode" or urllib.parse.urlsplit(source(r)).hostname=="library.municode.com"]
+          assert rows, "No Municode entries"
+          print("Municode sample",json.dumps(rows[:3]))
+          assert len({r["id"] for r in rows})==len(rows)
+          rows.sort(key=lambda r:(r.get("state") or "",r["name"],r["id"]))
+          (p/"municode.json").write_text(json.dumps(rows,indent=2,ensure_ascii=False)+"\n")
+          keys=sorted(set().union(*(r.keys() for r in rows)))
+          with (p/"municode.csv").open("w",newline="",encoding="utf-8") as f:
+              w=csv.DictWriter(f,fieldnames=keys);w.writeheader()
+              w.writerows({k:json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v for k,v in r.items()} for r in rows)
+          counts=collections.Counter(r.get("state") or "(none)" for r in rows)
+          report={"source":"https://github.com/TIDYAPP/open-legal-codes","commit":(p/"upstream-commit.txt").read_text().strip(),"retrieved_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),"registry_total":len(allrows),"municode_rows":len(rows),"by_state":dict(sorted(counts.items())),"by_type":dict(collections.Counter(str(r.get("type")) for r in rows)),"with_fips":sum(bool(r.get("fips")) for r in rows),"with_municode_url":sum(urllib.parse.urlsplit(source(r)).hostname=="library.municode.com" for r in rows),"unique_publisher_urls":len({source(r) for r in rows if source(r)}),"complete_current_municode_directory":False,"sha256":{x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in p.iterdir()}}
+          (p/"manifest.json").write_text(json.dumps(report,indent=2)+"\n")
+          print("RESULT",json.dumps(report))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: f.write("## Municode registry snapshot\n\n"+str(len(rows))+" entries from "+str(len(allrows))+" registry records.\n\n| State | Entries |\n|---|---:|\n"+"\n".join(f"| {k} | {v} |" for k,v in sorted(counts.items())))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: municode-published-registry
+          path: inventory/
+          retention-days: 30
